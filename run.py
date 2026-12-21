@@ -5,7 +5,6 @@ import datetime
 from ctf4science.data_module import load_dataset, parse_pair_ids, get_applicable_plots, get_prediction_timesteps, get_metadata
 from ctf4science.eval_module import evaluate, save_results
 from ctf4science.visualization_module import Visualization
-from sindy import SINDy
 
 def main(config_path):
     """
@@ -24,6 +23,13 @@ def main(config_path):
 
     # Extract dataset name and parse pair_ids
     dataset_name = config['dataset']['name']
+
+    if dataset_name == 'buildings':  # windowed forecasting: separate model and runner
+        from ctf4science.windowed_runner import run_test
+        from sindyc import SINDYc
+        run_test(config_path, SINDYc)  # reads its options from the command line
+        return
+    from sindy import SINDy  # imported here: the buildings environment does not have its packages
     pair_ids = parse_pair_ids(config['dataset'])
 
     # Define model name
@@ -88,5 +94,9 @@ def main(config_path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument('config', type=str, help="Path to the configuration file")
-    args = parser.parse_args()
+    args, options = parser.parse_known_args()
+    if options:  # only the buildings runner has further options
+        with open(args.config, 'r') as f:
+            if yaml.safe_load(f)['dataset']['name'] != 'buildings':
+                parser.error(f"unrecognized arguments: {' '.join(options)}")
     main(args.config)

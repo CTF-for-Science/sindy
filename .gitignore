@@ -184,3 +184,7 @@ Errors.md
 test.py
 lightning_logs/
 .python-version
+
+# Tuning trials of the buildings dataset
+results_*.yaml
+ray_results/

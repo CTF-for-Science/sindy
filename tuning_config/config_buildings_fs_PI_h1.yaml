@@ -1,0 +1,19 @@
+dataset:
+  name: buildings
+  pair_id: [7]
+model:
+  name: SINDYc
+  n_trials: 20  # thresholds per degree, 40 trials in total
+  seed: 0
+  tuning_subset: true
+  validation_stride: 25
+  predict_windows: 512
+  predict_buildings: 36
+hyperparameters:
+  degree:
+    type: grid_search
+    grid: [1, 2]
+  threshold:
+    type: loguniform
+    lower_bound: 0.001
+    upper_bound: 0.1

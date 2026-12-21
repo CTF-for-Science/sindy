@@ -67,3 +67,32 @@ pip install pysindy
 
 ## References
 [1] S.L. Brunton, J.L. Proctor, J.N. Kutz, *Discovering Governing Equations from Data by Sparse Identification of Nonlinear Dynamical Systems*. Proceedings of the National Academy of Sciences 113 (15): 3932–37 (2016). [https://doi.org/10.1073/pnas.1517384113](https://doi.org/10.1073/pnas.1517384113)
+
+## Buildings dataset (SINDYc)
+
+For `buildings`, `run.py` and `run_opt.py` use the `SINDYc` class in `sindyc.py` instead of `SINDy`: one sparse
+model per target building, fitted to the building's own October-December data. It does not need `pysindy`.
+
+- **Library:** all monomials up to `degree` (1 or 2) of the indoor temperature, solar radiation, outdoor
+  temperature, `u`, and the last change (one step) of each. The changes stand in for the hidden thermal mass: indoor
+  temperature jumps within one step when `u` changes and then drifts slowly.
+- **Target:** the rate of change of indoor temperature over one step; the model is rolled out recursively.
+- **Threshold:** applied to standardised coefficients (standard deviations of the rate per standard deviation of the
+  term), so it means the same for every building. The constant term is never removed.
+- **Ridge:** 0.01 on the correlation matrix, fixed. Under PI control `u` follows the indoor temperature, and without it
+  some buildings get an unstable model.
+- **Divergence:** the state is clipped at every step to the building's training range widened by 20 K, so rollouts
+  are always finite. `n_clipped` counts clipped steps.
+- **Inputs:** the rate over `[t, t+1]` uses the inputs at `t`, at both horizons.
+
+```bash
+sbatch setup_env.sh                                # environment in ./.venv (requirements_buildings.txt)
+# the following run inside a Slurm job, from this folder
+.venv/bin/python -m pytest test_sindyc.py
+.venv/bin/python run.py config/config_buildings_fs_PI_h96.yaml --split validation --subset
+.venv/bin/python run_profile.py config/config_buildings_fs_PI_h96.yaml
+.venv/bin/python optimize_parameters.py --config-path tuning_config/config_buildings_fs_PI_h96.yaml
+```
+
+Configs exist for the four few-shot fit groups: `fs_PI_h1`, `fs_RW_h1`, `fs_PI_h96` (exact and noisy
+weather) and `fs_RW_h96`. The options of `run.py` are described in `ctf4science/windowed_runner.py`.

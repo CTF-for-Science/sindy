@@ -8,7 +8,6 @@ import numpy as np
 from ctf4science.data_module import load_dataset, load_validation_dataset, get_validation_prediction_timesteps, parse_pair_ids, get_applicable_plots, get_metadata
 from ctf4science.eval_module import evaluate_custom, save_results
 from ctf4science.visualization_module import Visualization
-from sindy import SINDy
 
 # Delete results directory - used for storing batch_results
 file_dir = Path(__file__).parent
@@ -38,6 +37,13 @@ def main(config_path: str) -> None:
 
     # Load dataset name and get list of sub-dataset train/test pair_ids
     dataset_name = config['dataset']['name']
+
+    if dataset_name == 'buildings':  # windowed forecasting: separate model and runner
+        from ctf4science.windowed_runner import run_validation
+        from sindyc import SINDYc
+        run_validation(config_path, SINDYc)
+        return
+    from sindy import SINDy  # imported here: the buildings environment does not have its packages
     pair_ids = parse_pair_ids(config['dataset'])
 
     model_name = f"{config['model']['name']}"
