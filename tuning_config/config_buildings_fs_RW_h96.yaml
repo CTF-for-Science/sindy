@@ -1,6 +1,6 @@
 dataset:
   name: buildings
-  pair_id: [10, 12]
+  pair_id: [10]  # clean weather only: noise is for evaluation, not for choosing settings
 model:
   name: SINDYc
   n_trials: 20  # thresholds per degree, 40 trials in total
