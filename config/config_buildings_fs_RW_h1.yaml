@@ -5,6 +5,8 @@ model:
   name: SINDYc
   degree: 1  # placeholder until tuned
   threshold: 0.01  # placeholder until tuned
+  n_changes: 1  # placeholder until tuned
+  ridge: 0.01  # placeholder until tuned
   seed: 0
   tuning_subset: true
   validation_stride: 25

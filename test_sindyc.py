@@ -5,8 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import sindyc
-from sindyc import CLIP_MARGIN, SINDYc
+from sindyc import CLIP_MARGIN, SINDYc, terms, variable_names
 
 N_T, N_B = 6000, 4
 
@@ -28,9 +27,15 @@ def simulate(seed=0):
     return data
 
 
-def model(horizon=96, degree=2, threshold=5e-3):
+def noisy_series():
+    data = simulate().astype(np.float32)
+    data[..., 3] += np.random.default_rng(1).normal(0, 0.05, data.shape[:2]).astype(np.float32)
+    return data
+
+
+def model(horizon=96, degree=2, threshold=5e-3, **settings):
     group = SimpleNamespace(name="fs_RW_h96", horizon=horizon, few_shot=True, checkpoint_dir=None)
-    return SINDYc({"model": {"degree": degree, "threshold": threshold}}, group)
+    return SINDYc({"model": {"degree": degree, "threshold": threshold, **settings}}, group)
 
 
 def windows(data, starts, horizon):
@@ -39,10 +44,9 @@ def windows(data, starts, horizon):
     return look, cov, np.stack([data[s + 96 : s + 96 + horizon, :, 3] for s in starts])
 
 
-def test_recovers_known_system(monkeypatch):
-    monkeypatch.setattr(sindyc, "RIDGE", 1e-10)  # the ridge biases the coefficients of a noise-free system
+def test_recovers_known_system():
     data = simulate()
-    m = model()
+    m = model(ridge=1e-10)  # the default ridge biases the coefficients of a noise-free system
     m.fit([np.full((10, 7, 5), np.nan), data[:5000]])  # sources must be ignored
     for equation in m.equations():
         assert set(equation) == {"T", "T_out", "u", "solar_dif", "T*u", "d_u"}
@@ -64,25 +68,26 @@ def test_threshold_is_scale_free():
 
 
 @pytest.mark.parametrize("horizon", [1, 96])
-@pytest.mark.parametrize("degree", [1, 2])
-def test_batching_and_plain_loop(horizon, degree):
-    data = simulate().astype(np.float32)
-    data[..., 3] += np.random.default_rng(1).normal(0, 0.05, data.shape[:2]).astype(np.float32)
-    m = model(horizon, degree, 1e-3)
+@pytest.mark.parametrize("degree,n_changes", [(1, 1), (2, 1), (1, 4), (2, 8)])
+def test_batching_and_plain_loop(horizon, degree, n_changes):
+    data = noisy_series()
+    m = model(horizon, degree, 1e-3, n_changes=n_changes)
     m.fit([data[:5000]])
     look, cov, _ = windows(data, [5000, 5300, 5700], horizon)
     cov = cov if horizon > 1 else None
     full = m.predict(look, cov, np.arange(N_B))
     part = m.predict(look[1:2][:, :, [3, 1]], None if cov is None else cov[1:2][:, :, [3, 1]], np.array([3, 1]))
     np.testing.assert_array_equal(part, full[1:2][:, :, [3, 1]])
-    temps = list(look[0, -2:, 2, 3].astype(float))
-    x = look[0, -2:, 2][:, [0, 1, 2, 4]].astype(float)
+    # the definition, for one window and building; every change is computed again from the series so far
+    temps = list(look[0, :, 2, 3].astype(float))
+    x = look[0, :, 2][:, [0, 1, 2, 4]].astype(float)
     x = x if cov is None else np.concatenate([x, cov[0, :, 2]])
     for h in range(horizon):
-        now, before = np.r_[temps[-1], x[h + 1]], np.r_[temps[-2], x[h]]
-        z = (np.r_[now, now - before] - m.mean[:, 2]) / m.std[:, 2]
+        rows = [np.r_[temps[95 + h - j], x[95 + h - j]] for j in range(n_changes + 1)]  # newest first
+        changes = [rows[j] - rows[j + 1] for j in range(n_changes)]
+        z = (np.concatenate([rows[0], *changes]) - m.mean[:, 2]) / m.std[:, 2]
         temps.append(temps[-1] + m.c0[2] + sum(c * np.prod(z[list(t)]) for c, t in zip(m.raw[:, 2], m.terms)))
-    expected = temps[2:]
+    expected = temps[96:]
     np.testing.assert_allclose(full[0, :, 2], expected, rtol=0, atol=1e-4)
 
 
@@ -110,3 +115,67 @@ def test_collinear_control_gives_a_stable_model():
     look, cov, _ = windows(data, [5000, 5300, 5700], 96)
     m.predict(look, cov, np.arange(N_B))
     assert m.n_clipped == 0
+
+
+# Last step of the last window, from the version before `n_changes` existed (commit 66bad92), threshold 5e-3
+BEFORE_N_CHANGES = {
+    (1, 1): [292.0706, 289.9426, 295.5008, 300.2910],
+    (1, 2): [292.0826, 289.9330, 295.5195, 300.2840],
+    (96, 1): [293.9881, 296.8094, 297.6887, 299.4783],
+    (96, 2): [293.9828, 296.7266, 297.7758, 299.4782],
+}
+
+
+@pytest.mark.parametrize("horizon,degree", list(BEFORE_N_CHANGES))
+@pytest.mark.parametrize("settings", [{}, {"n_changes": 1, "ridge": 0.01}])
+def test_default_settings_change_nothing(horizon, degree, settings):
+    data = noisy_series()
+    m = model(horizon, degree, **settings)
+    m.fit([data[:5000]])
+    look, cov, _ = windows(data, [5000, 5100, 5277], horizon)
+    pred = m.predict(look, cov if horizon > 1 else None, np.arange(N_B))
+    np.testing.assert_allclose(pred[-1, -1], BEFORE_N_CHANGES[horizon, degree], rtol=0, atol=1e-4)
+
+
+def test_library():
+    assert [len(terms(d, k)) for d, k in [(1, 1), (2, 1), (1, 8), (2, 8)]] == [10, 65, 45, 100]
+    assert variable_names(2)[5:] == [
+        "d_T", "d_solar_dif", "d_solar_dir", "d_T_out", "d_u",
+        "d_T_lag1", "d_solar_dif_lag1", "d_solar_dir_lag1", "d_T_out_lag1", "d_u_lag1",
+    ]
+    products = [t for t in terms(2, 8) if len(t) == 2]
+    assert max(max(t) for t in products) == 9  # older changes are linear only
+
+
+def test_recovers_older_changes():
+    """The rate depends on the change of T two steps back and on the change of u three steps back."""
+    data = simulate()
+    data[:, :, 4] = np.random.default_rng(3).uniform(0, 1, (N_T, N_B))
+    data[:5, :, 3] = 293
+    for t in range(4, N_T - 1):
+        temp, u = data[:, :, 3], data[:, :, 4]
+        rate = 0.05 * (data[t, :, 2] - temp[t]) + 0.3 * (temp[t - 1] - temp[t - 2]) + 1.5 * (u[t - 2] - u[t - 3])
+        data[t + 1, :, 3] = temp[t] + rate
+    m = model(degree=1, threshold=1e-2, n_changes=4, ridge=1e-10)
+    m.fit([data[:5000]])
+    for equation in m.equations():
+        assert set(equation) == {"T", "T_out", "d_T_lag1", "d_u_lag2"}
+    look, cov, truth = windows(data, [5000, 5300, 5700], 96)
+    np.testing.assert_allclose(m.predict(look, cov, np.arange(N_B)), truth, atol=1e-3)
+
+
+@pytest.mark.parametrize("horizon", [1, 96])
+@pytest.mark.parametrize("ridge", [1e-4, 1e-1])
+def test_largest_settings_are_finite(horizon, ridge):
+    data = noisy_series()
+    data[:, 0, 4] = 0.0  # constant input
+    m = model(horizon, 2, 1e-3, n_changes=8, ridge=ridge)
+    m.fit([data[:5000]])
+    look, cov, _ = windows(data, [5000, 5700], horizon)
+    assert np.isfinite(m.predict(look, cov if horizon > 1 else None, np.arange(N_B))).all()
+
+
+@pytest.mark.parametrize("settings", [{"n_changes": 0}, {"ridge": -1.0}])
+def test_invalid_settings_are_refused(settings):
+    with pytest.raises(ValueError, match=next(iter(settings))):
+        model(**settings)

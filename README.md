@@ -74,16 +74,19 @@ For `buildings`, `run.py` and `run_opt.py` use the `SINDYc` class in `sindyc.py`
 model per target building, fitted to the building's own October-December data. It does not need `pysindy`.
 
 - **Library:** all monomials up to `degree` (1 or 2) of the indoor temperature, solar radiation, outdoor
-  temperature, `u`, and the last change (one step) of each. The changes stand in for the hidden thermal mass: indoor
-  temperature jumps within one step when `u` changes and then drifts slowly.
+  temperature, `u`, and the last change (one step) of each. `n_changes` (default 1) adds older changes, as linear
+  terms only: with their products, degree 2 would give over 1,000 terms. The changes stand in for the hidden thermal
+  mass: indoor temperature jumps within one step when `u` changes and then drifts slowly.
 - **Target:** the rate of change of indoor temperature over one step; the model is rolled out recursively.
 - **Threshold:** applied to standardised coefficients (standard deviations of the rate per standard deviation of the
   term), so it means the same for every building. The constant term is never removed.
-- **Ridge:** 0.01 on the correlation matrix, fixed. Under PI control `u` follows the indoor temperature, and without it
-  some buildings get an unstable model.
+- **Ridge:** `ridge` (default 0.01) is added to the diagonal of the correlation matrix. Under PI control `u`
+  follows the indoor temperature, and without a ridge some buildings get an unstable model.
 - **Divergence:** the state is clipped at every step to the building's training range widened by 20 K, so rollouts
   are always finite. `n_clipped` counts clipped steps.
 - **Inputs:** the rate over `[t, t+1]` uses the inputs at `t`, at both horizons.
+- **Tuning:** random search with 100 trials: `degree` 1 or 2, `threshold` log-uniform from 1e-3 to 1e-1, `n_changes`
+  from {1, 2, 4, 8}, `ridge` log-uniform from 1e-4 to 1e-1.
 
 ```bash
 sbatch setup_env.sh                                # environment in ./.venv (requirements_buildings.txt)
