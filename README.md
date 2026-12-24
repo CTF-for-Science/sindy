@@ -85,8 +85,8 @@ model per target building, fitted to the building's own October-December data. I
 - **Divergence:** the state is clipped at every step to the building's training range widened by 20 K, so rollouts
   are always finite. `n_clipped` counts clipped steps.
 - **Inputs:** the rate over `[t, t+1]` uses the inputs at `t`, at both horizons.
-- **Tuning:** random search with 100 trials: `degree` 1 or 2, `threshold` log-uniform from 1e-3 to 1e-1, `n_changes`
-  from {1, 2, 4, 8}, `ridge` log-uniform from 1e-4 to 1e-1.
+- **Tuning:** random search with at most 100 trials and 4 h: `degree` 1 or 2, `threshold` log-uniform from 1e-5 to
+  1e-1, `n_changes` from {1, 2, 4, 8, 16, 32}, `ridge` log-uniform from 1e-7 to 1e-1.
 
 ```bash
 sbatch setup_env.sh                                # environment in ./.venv (requirements_buildings.txt)

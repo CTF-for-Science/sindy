@@ -15,12 +15,12 @@ hyperparameters:
     choices: [1, 2]
   threshold:
     type: loguniform
-    lower_bound: 0.001
+    lower_bound: 0.00001
     upper_bound: 0.1
   n_changes:
     type: choice
-    choices: [1, 2, 4, 8]
+    choices: [1, 2, 4, 8, 16, 32]
   ridge:
     type: loguniform
-    lower_bound: 0.0001
+    lower_bound: 0.0000001
     upper_bound: 0.1

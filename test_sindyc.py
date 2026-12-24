@@ -68,7 +68,7 @@ def test_threshold_is_scale_free():
 
 
 @pytest.mark.parametrize("horizon", [1, 96])
-@pytest.mark.parametrize("degree,n_changes", [(1, 1), (2, 1), (1, 4), (2, 8)])
+@pytest.mark.parametrize("degree,n_changes", [(1, 1), (2, 1), (1, 4), (2, 32)])
 def test_batching_and_plain_loop(horizon, degree, n_changes):
     data = noisy_series()
     m = model(horizon, degree, 1e-3, n_changes=n_changes)
@@ -138,12 +138,12 @@ def test_default_settings_change_nothing(horizon, degree, settings):
 
 
 def test_library():
-    assert [len(terms(d, k)) for d, k in [(1, 1), (2, 1), (1, 8), (2, 8)]] == [10, 65, 45, 100]
+    assert [len(terms(d, k)) for d, k in [(1, 1), (2, 1), (1, 32), (2, 32)]] == [10, 65, 165, 220]
     assert variable_names(2)[5:] == [
         "d_T", "d_solar_dif", "d_solar_dir", "d_T_out", "d_u",
         "d_T_lag1", "d_solar_dif_lag1", "d_solar_dir_lag1", "d_T_out_lag1", "d_u_lag1",
     ]
-    products = [t for t in terms(2, 8) if len(t) == 2]
+    products = [t for t in terms(2, 32) if len(t) == 2]
     assert max(max(t) for t in products) == 9  # older changes are linear only
 
 
@@ -165,14 +165,25 @@ def test_recovers_older_changes():
 
 
 @pytest.mark.parametrize("horizon", [1, 96])
-@pytest.mark.parametrize("ridge", [1e-4, 1e-1])
+@pytest.mark.parametrize("ridge", [1e-7, 1e-1])
 def test_largest_settings_are_finite(horizon, ridge):
     data = noisy_series()
     data[:, 0, 4] = 0.0  # constant input
-    m = model(horizon, 2, 1e-3, n_changes=8, ridge=ridge)
+    m = model(horizon, 2, 1e-5, n_changes=32, ridge=ridge)
     m.fit([data[:5000]])
     look, cov, _ = windows(data, [5000, 5700], horizon)
     assert np.isfinite(m.predict(look, cov if horizon > 1 else None, np.arange(N_B))).all()
+
+
+def test_needs_one_more_row_than_changes():
+    data = noisy_series()
+    m = model(n_changes=32)
+    m.fit([data[:5000]])
+    look, cov, _ = windows(data, [5000, 5700], 96)
+    buildings = np.arange(N_B)
+    np.testing.assert_array_equal(m.predict(look[:, -33:], cov, buildings), m.predict(look, cov, buildings))
+    with pytest.raises(ValueError, match="33 lookback rows"):
+        m.predict(look[:, -32:], cov, buildings)
 
 
 @pytest.mark.parametrize("settings", [{"n_changes": 0}, {"ridge": -1.0}])
