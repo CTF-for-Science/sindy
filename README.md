@@ -100,4 +100,20 @@ sbatch setup_env.sh                                # environment in ./.venv (req
 ```
 
 The six zero-shot and few-shot config bundles cover all 12 independently fitted tasks.
+
+### Weak-form SINDYc (WSINDYc)
+
+`config/weak/` and `tuning_config/weak/` select `WSINDYc`. The model shares the SINDYc library, sparse ridge
+regression, and 15-minute rollout. For each fitting window, one normalized polynomial test function weights
+both the temperature increments and the corresponding library rows. The target is computed directly from
+temperature levels by discrete summation by parts. Zero-shot pools intact windows sampled across source
+buildings. Few-shot uses windows with half-width spacing from each target's training split. Forecasts use
+the same covariate timing as SINDYc.
+
+Tuning uses the SINDYc search space plus `weak_window` in {4, 8, 16} steps (1, 2, or 4 hours). The default
+window is 8 steps. The parent Slurm launcher selects the variant as `wsindyc`.
+
+The weak fit follows the idea of [Weak SINDy](https://arxiv.org/abs/2005.04339) and its
+[extension with control inputs](https://doi.org/10.1098/rspa.2026.0413), applied directly to the benchmark's
+discrete-time SINDYc equation.
 The options of `run.py` are described in `ctf4science/windowed_runner.py`.

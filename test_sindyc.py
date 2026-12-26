@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sindyc import CLIP_MARGIN, SINDYc, terms, variable_names
+from sindyc import CLIP_MARGIN, SINDYc, WSINDYc, buildings_model, terms, variable_names
 
 N_T, N_B = 6000, 4
 
@@ -182,3 +182,47 @@ def test_needs_one_more_row_than_changes():
 def test_invalid_settings_are_refused(settings):
     with pytest.raises(ValueError, match=next(iter(settings))):
         model(**settings)
+
+
+@pytest.mark.parametrize("few_shot", [False, True])
+def test_weak_fit_recovers_dynamics(few_shot):
+    data = simulate(building_variation=few_shot)
+    horizon = 96 if few_shot else 1
+    config = {"model": {"name": "WSINDYc", "degree": 2, "threshold": 5e-3, "ridge": 1e-10, "weak_window": 8}}
+    group = SimpleNamespace(horizon=horizon, few_shot=few_shot)
+    m = buildings_model(config)(config, group)
+    if few_shot:
+        m.fit([np.full((10, 7, 5), np.nan), data[:5000]])
+        target = data
+    else:
+        m.fit([data[:5000, :3]])
+        target = data[:, 3:]
+    for equation in m.equations():
+        assert set(equation) == {"T", "T_out", "u", "solar_dif", "T*u", "d_u"}
+    look, cov, truth = windows(target, [5100, 5700], horizon)
+    pred = m.predict(look, cov if few_shot else None, np.arange(target.shape[1]))
+    np.testing.assert_allclose(pred, truth, rtol=0, atol=1e-3)
+    assert m.n_clipped == 0
+
+
+def test_weak_target_is_weighted_difference_within_each_building():
+    config = {"model": {"degree": 1, "threshold": 0.01, "n_changes": 2, "weak_window": 4}}
+    time = np.arange(9, dtype=float)
+    data = np.zeros((len(time), 2, 5))
+    data[:, :, 3] = np.column_stack((290 + time**2, 305 + time**3))
+    # Include the building index as a constant feature to identify the sampled source window.
+    data[:, :, 0] = np.arange(2)
+    for few_shot in (True, False):
+        m = WSINDYc(config, SimpleNamespace(horizon=1, few_shot=few_shot))
+        features, target = m._fit_rows(data)
+        if few_shot:
+            expected = [m.weights @ np.diff(data[start : start + 5, :, 3], axis=0) for start in (2, 4)]
+        else:
+            windows = features.reshape(-1, 4, features.shape[-1])
+            expected = []
+            for window in windows:
+                building = int(window[0, 1])
+                assert (window[:, 1] == building).all()
+                start = np.flatnonzero(data[:, building, 3] == window[0, 0])[0]
+                expected.append([m.weights @ np.diff(data[start : start + 5, building, 3])])
+        np.testing.assert_allclose(target, expected, rtol=0, atol=1e-10)

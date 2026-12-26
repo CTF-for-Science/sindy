@@ -26,8 +26,8 @@ def main(config_path):
 
     if dataset_name == 'buildings':  # windowed forecasting: separate model and runner
         from ctf4science.windowed_runner import run_test
-        from sindyc import SINDYc
-        run_test(config_path, SINDYc)  # reads its options from the command line
+        from sindyc import buildings_model
+        run_test(config_path, buildings_model(config))  # reads its options from the command line
         return
     from sindy import SINDy  # imported here: the buildings environment does not have its packages
     pair_ids = parse_pair_ids(config['dataset'])

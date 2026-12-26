@@ -85,10 +85,8 @@ def _source_rows(data, n_changes, seed):
     """Sample source derivative rows from intact series and pool them for one equation."""
     steps, buildings, _ = data.shape
     per_series = steps - n_changes - 1
-    count = min(SOURCE_ROW_BUDGET, per_series * buildings)
-    edges = np.arange(count + 1, dtype=np.int64) * (per_series * buildings) // count
-    sample = np.random.default_rng(seed).integers(edges[:-1], edges[1:])
-    building, row = np.divmod(sample, per_series)
+    building, row = _source_indices(per_series, buildings, SOURCE_ROW_BUDGET, seed)
+    count = len(row)
     now = row + n_changes
     past = data[(now[:, None] - np.arange(n_changes + 1)), building[:, None]][..., [TARGET, *INPUTS]]
     past = past.astype(np.float64)
@@ -96,6 +94,14 @@ def _source_rows(data, n_changes, seed):
     variables = np.concatenate([past[:, 0], delta.reshape(count, -1)], axis=1)
     rate = data[now + 1, building, TARGET] - past[:, 0, 0]
     return variables[:, None], rate[:, None]
+
+
+def _source_indices(per_series, buildings, budget, seed):
+    total = per_series * buildings
+    count = min(budget, total)
+    edges = np.arange(count + 1, dtype=np.int64) * total // count
+    sample = np.random.default_rng(seed).integers(edges[:-1], edges[1:])
+    return np.divmod(sample, per_series)
 
 
 def stlsq(gram, rhs, threshold, ridge):
@@ -194,17 +200,22 @@ class SINDYc:
         self.horizon = int(group.horizon)
         self.n_clipped = 0
 
-    def fit(self, train_data):
-        data = np.asarray(train_data[1] if self.few_shot and len(train_data) == 2 else train_data[0])
+    def _fit_rows(self, data):
         if len(data) <= self.n_changes + 1 or data.shape[1] == 0:
             raise ValueError("SINDYc needs at least one training row after the change lags")
-        temp = data[:, :, TARGET]
-        if self.few_shot:
-            variables = library_variables(data[:, :, [TARGET, *INPUTS]].astype(np.float64), self.n_changes)
-            rate = np.diff(temp[self.n_changes :].astype(np.float64), axis=0)
-        else:
-            variables, rate = _source_rows(data, self.n_changes, self.seed)
+        if not self.few_shot:
+            return _source_rows(data, self.n_changes, self.seed)
+        variables = library_variables(data[:, :, [TARGET, *INPUTS]].astype(np.float64), self.n_changes)
+        rate = np.diff(data[self.n_changes :, :, TARGET].astype(np.float64), axis=0)
+        return variables, rate
 
+    def _project_library(self, theta):
+        return theta
+
+    def fit(self, train_data):
+        data = np.asarray(train_data[1] if self.few_shot and len(train_data) == 2 else train_data[0])
+        temp = data[:, :, TARGET]
+        variables, rate = self._fit_rows(data)
         self.mean, self.std = variables.mean(0).T, _safe_std(variables).T  # (v, n)
         z = (variables - self.mean.T) / self.std.T
         self.terms = terms(self.degree, self.n_changes)
@@ -216,6 +227,7 @@ class SINDYc:
         gram = np.empty((n, p, p))
         for i in range(n):  # one building at a time: the library of all buildings would take many GB
             theta = np.stack([np.prod(z[:, i, list(t)], axis=1) for t in self.terms], axis=1)  # (t, p)
+            theta = self._project_library(theta)
             t_mean[i], t_std[i] = theta.mean(0), _safe_std(theta)
             theta = (theta - t_mean[i]) / t_std[i]
             gram[i] = theta.T @ theta / len(rate)
@@ -245,7 +257,7 @@ class SINDYc:
         )
         self.n_clipped += int(clipped)
         if clipped:
-            print(f"SINDYc: {clipped} of {pred.size} rollout steps clipped", flush=True)
+            print(f"{type(self).__name__}: {clipped} of {pred.size} rollout steps clipped", flush=True)
         return pred
 
     def equations(self):
@@ -253,6 +265,58 @@ class SINDYc:
         variables = variable_names(self.n_changes)
         names = ["*".join(variables[v] for v in t) for t in self.terms]
         return [{names[p]: float(c) for p, c in enumerate(row) if c != 0} for row in self.coef]
+
+
+class WSINDYc(SINDYc):
+    """Fit the same discrete dynamics after weak projection on contiguous training windows."""
+
+    def __init__(self, config, group):
+        super().__init__(config, group)
+        self.weak_window = int(config["model"].get("weak_window", 8))
+        if self.weak_window < 2:
+            raise ValueError("weak_window must be at least 2")
+        phase = (np.arange(self.weak_window) + 0.5) / self.weak_window
+        weights = (phase * (1 - phase)) ** 2  # samples of a compactly supported polynomial bump
+        self.weights = weights / weights.sum()
+        # Summation by parts: sum_j weights[j] * (T[j+1] - T[j]).
+        self.target_weights = np.diff(np.r_[0.0, -self.weights, 0.0])
+
+    def _fit_rows(self, data):
+        width, lags = self.weak_window, self.n_changes
+        starts = len(data) - lags - width
+        if starts < 1 or data.shape[1] == 0:
+            raise ValueError(f"WSINDYc needs at least {lags + width + 1} training rows per building")
+        if self.few_shot:
+            variables = library_variables(data[:, :, [TARGET, *INPUTS]].astype(np.float64), lags)
+            rates = self._sliding_projection(data[lags:, :, TARGET], self.target_weights)
+            return variables, rates
+
+        # Stratify complete windows across source buildings. Keep the original budget on point rows.
+        budget = max(1, SOURCE_ROW_BUDGET // width)
+        building, start = _source_indices(starts, data.shape[1], budget, self.seed)
+        index = start[:, None] + np.arange(lags + width + 1)
+        base = data[index, building[:, None]][..., [TARGET, *INPUTS]].astype(np.float64)
+        changes = np.diff(base, axis=1)
+        past_changes = [changes[:, lags - 1 - j : lags - 1 - j + width] for j in range(lags)]
+        variables = np.concatenate([base[:, lags:-1], *past_changes], axis=2)
+        rates = base[:, lags:, 0] @ self.target_weights
+        return variables.reshape(-1, 1, variables.shape[-1]), rates[:, None]
+
+    def _sliding_projection(self, values, weights):
+        stride = self.weak_window // 2
+        windows = np.lib.stride_tricks.sliding_window_view(values, len(weights), axis=0)[::stride]
+        return np.einsum("tpk,k->tp", windows, weights)
+
+    def _project_library(self, theta):
+        if self.few_shot:
+            return self._sliding_projection(theta, self.weights)
+        windows = theta.reshape(-1, self.weak_window, theta.shape[1])
+        return np.einsum("tkp,k->tp", windows, self.weights)
+
+
+def buildings_model(config):
+    """Select the Buildings variant from the saved model name."""
+    return WSINDYc if config["model"]["name"] == "WSINDYc" else SINDYc
 
 
 def _safe_std(values):
