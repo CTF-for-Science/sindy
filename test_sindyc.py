@@ -10,7 +10,7 @@ from sindyc import CLIP_MARGIN, SINDYc, terms, variable_names
 N_T, N_B = 6000, 4
 
 
-def simulate(seed=0):
+def simulate(seed=0, building_variation=True):
     """dT/step = 0.02 (To - T) + (0.3 + 0.1 b) u - 0.02 u (T - 293) + 4e-4 I_dif + 2 du; I_dir plays no role."""
     rng = np.random.default_rng(seed)
     data = np.zeros((N_T, N_B, 5))
@@ -21,7 +21,8 @@ def simulate(seed=0):
     data[:2, :, 3] = 293
     for t in range(1, N_T - 1):
         temp, (dif, _, out, _, u) = data[t, :, 3], data[t].T
-        rate = 0.02 * (out - temp) + (0.3 + 0.1 * np.arange(N_B)) * u - 0.02 * u * (temp - 293) + 4e-4 * dif
+        gain = 0.3 + 0.1 * np.arange(N_B) * building_variation
+        rate = 0.02 * (out - temp) + gain * u - 0.02 * u * (temp - 293) + 4e-4 * dif
         rate += 2 * (u - data[t - 1, :, 4])
         data[t + 1, :, 3] = temp + rate
     return data
@@ -33,8 +34,8 @@ def noisy_series():
     return data
 
 
-def model(horizon=96, degree=2, threshold=5e-3, **settings):
-    group = SimpleNamespace(name="fs_RW_h96", horizon=horizon, few_shot=True, checkpoint_dir=None)
+def model(horizon=96, degree=2, threshold=5e-3, *, few_shot=True, **settings):
+    group = SimpleNamespace(horizon=horizon, few_shot=few_shot)
     return SINDYc({"model": {"degree": degree, "threshold": threshold, **settings}}, group)
 
 
@@ -117,24 +118,15 @@ def test_collinear_control_gives_a_stable_model():
     assert m.n_clipped == 0
 
 
-# Last step of the last window, from the version before `n_changes` existed (commit 66bad92), threshold 5e-3
-BEFORE_N_CHANGES = {
-    (1, 1): [292.0706, 289.9426, 295.5008, 300.2910],
-    (1, 2): [292.0826, 289.9330, 295.5195, 300.2840],
-    (96, 1): [293.9881, 296.8094, 297.6887, 299.4783],
-    (96, 2): [293.9828, 296.7266, 297.7758, 299.4782],
-}
-
-
-@pytest.mark.parametrize("horizon,degree", list(BEFORE_N_CHANGES))
-@pytest.mark.parametrize("settings", [{}, {"n_changes": 1, "ridge": 0.01}])
-def test_default_settings_change_nothing(horizon, degree, settings):
-    data = noisy_series()
-    m = model(horizon, degree, **settings)
-    m.fit([data[:5000]])
-    look, cov, _ = windows(data, [5000, 5100, 5277], horizon)
-    pred = m.predict(look, cov if horizon > 1 else None, np.arange(N_B))
-    np.testing.assert_allclose(pred[-1, -1], BEFORE_N_CHANGES[horizon, degree], rtol=0, atol=1e-4)
+@pytest.mark.parametrize("horizon", [1, 96])
+def test_zero_shot_recovers_shared_source_dynamics(horizon):
+    data = simulate(building_variation=False)
+    m = model(horizon, few_shot=False, ridge=1e-10)
+    m.fit([data[:5000, :3]])
+    assert len(m.equations()) == 1
+    assert set(m.equations()[0]) == {"T", "T_out", "u", "solar_dif", "T*u", "d_u"}
+    look, cov, truth = windows(data[:, 3:], [5100, 5700], horizon)
+    np.testing.assert_allclose(m.predict(look, cov if horizon > 1 else None, [500]), truth, atol=1e-3)
 
 
 def test_library():

@@ -1,6 +1,7 @@
 """SINDYc baseline for the buildings dataset (windowed forecasting).
 
-One sparse model per target building for the rate of change of indoor temperature,
+Fit a sparse model for the rate of change of indoor temperature. Zero-shot
+pools source buildings, and few-shot fits each target's October–December data.
 
     (T[t+1] - T[t]) / dt = Theta(T, x, dT, dx) . xi ,
 
@@ -19,7 +20,7 @@ temperatures. Inputs act from their own row on (u[t+1] has no effect on
 T[t+1] in the random-walk data), so both horizons use the same equation and horizon 1 needs
 no unknown input.
 
-Scaling: variables are standardised with the building's training mean and std, each library
+Scaling: variables are standardised with their fit's training mean and std, each library
 column is standardised again, and the rate is divided by its std. A coefficient is then "std
 of dT/dt per std of the term", so one threshold means the same for every building. The
 constant term is never thresholded.
@@ -50,6 +51,7 @@ CLIP_MARGIN = 20.0  # K; wide enough for summer, which Oct-Dec data does not sho
 DEFAULT_N_CHANGES = 1
 DEFAULT_RIDGE = 1e-2
 MAX_ITER = 25
+SOURCE_ROW_BUDGET = 24_000
 
 
 def variable_names(n_changes):
@@ -77,6 +79,23 @@ def library_variables(base, n_changes):
     change = np.diff(base, axis=0)  # change[t - 1] = base[t] - base[t - 1]
     past_changes = [change[n_changes - 1 - j : last - 1 - j] for j in range(n_changes)]
     return np.concatenate([base[n_changes:last], *past_changes], axis=2)
+
+
+def _source_rows(data, n_changes, seed):
+    """Sample source derivative rows from intact series and pool them for one equation."""
+    steps, buildings, _ = data.shape
+    per_series = steps - n_changes - 1
+    count = min(SOURCE_ROW_BUDGET, per_series * buildings)
+    edges = np.arange(count + 1, dtype=np.int64) * (per_series * buildings) // count
+    sample = np.random.default_rng(seed).integers(edges[:-1], edges[1:])
+    building, row = np.divmod(sample, per_series)
+    now = row + n_changes
+    past = data[(now[:, None] - np.arange(n_changes + 1)), building[:, None]][..., [TARGET, *INPUTS]]
+    past = past.astype(np.float64)
+    delta = past[:, :-1] - past[:, 1:]
+    variables = np.concatenate([past[:, 0], delta.reshape(count, -1)], axis=1)
+    rate = data[now + 1, building, TARGET] - past[:, 0, 0]
+    return variables[:, None], rate[:, None]
 
 
 def stlsq(gram, rhs, threshold, ridge):
@@ -157,27 +176,34 @@ def _rollout(t0, x0, future, c0, coef, first, second, mean, std, low, high, hori
 
 class SINDYc:
     setting_independent = False
+    fit_each_pair = True
 
     def __init__(self, config, group):
         self.degree = int(config["model"]["degree"])
         self.threshold = float(config["model"]["threshold"])
         self.n_changes = int(config["model"].get("n_changes", DEFAULT_N_CHANGES))
         self.ridge = float(config["model"].get("ridge", DEFAULT_RIDGE))
+        self.seed = int(config["model"].get("seed", 0))
         if self.degree not in (1, 2):
             raise ValueError("degree must be 1 or 2")
         if self.n_changes < 1:
             raise ValueError(f"n_changes must be at least 1, got {self.n_changes}")
         if not self.ridge >= 0:
             raise ValueError(f"ridge must be 0 or positive, got {self.ridge}")
-        if not group.few_shot:
-            raise ValueError("SINDYc needs data of the target building: few-shot groups only")
+        self.few_shot = group.few_shot
         self.horizon = int(group.horizon)
         self.n_clipped = 0
 
     def fit(self, train_data):
-        data = np.asarray(train_data[-1], dtype=np.float64)  # (time, building, channel); sources are ignored
-        variables = library_variables(data[:, :, [TARGET, *INPUTS]], self.n_changes)  # (t, n, v)
-        rate = np.diff(data[self.n_changes :, :, TARGET], axis=0)
+        data = np.asarray(train_data[1] if self.few_shot and len(train_data) == 2 else train_data[0])
+        if len(data) <= self.n_changes + 1 or data.shape[1] == 0:
+            raise ValueError("SINDYc needs at least one training row after the change lags")
+        temp = data[:, :, TARGET]
+        if self.few_shot:
+            variables = library_variables(data[:, :, [TARGET, *INPUTS]].astype(np.float64), self.n_changes)
+            rate = np.diff(temp[self.n_changes :].astype(np.float64), axis=0)
+        else:
+            variables, rate = _source_rows(data, self.n_changes, self.seed)
 
         self.mean, self.std = variables.mean(0).T, _safe_std(variables).T  # (v, n)
         z = (variables - self.mean.T) / self.std.T
@@ -185,7 +211,7 @@ class SINDYc:
         r_mean, r_std = rate.mean(0), _safe_std(rate)
         target = (rate - r_mean) / r_std
 
-        n, p = data.shape[1], len(self.terms)
+        n, p = variables.shape[1], len(self.terms)
         t_mean, t_std, rhs = np.empty((n, p)), np.empty((n, p)), np.empty((n, p))
         gram = np.empty((n, p, p))
         for i in range(n):  # one building at a time: the library of all buildings would take many GB
@@ -200,16 +226,17 @@ class SINDYc:
         raw = self.coef / t_std * r_std[:, None]
         self.c0 = r_mean - (raw * t_mean).sum(1)
         self.raw = raw.T  # (p, n)
-        temp = data[:, :, TARGET]
-        self.low, self.high = temp.min(0) - CLIP_MARGIN, temp.max(0) + CLIP_MARGIN
+        axis = 0 if self.few_shot else None
+        self.low = np.atleast_1d(temp.min(axis)).astype(np.float64) - CLIP_MARGIN
+        self.high = np.atleast_1d(temp.max(axis)).astype(np.float64) + CLIP_MARGIN
 
     def predict(self, lookback, covariates, buildings):
-        i = np.asarray(buildings)
+        i = np.asarray(buildings) if self.few_shot else np.zeros(len(buildings), dtype=np.intp)
         n_rows = self.n_changes + 1
         if n_rows > lookback.shape[1]:
             raise ValueError(f"n_changes = {self.n_changes} needs {n_rows} lookback rows, got {lookback.shape[1]}")
         end = lookback[:, -n_rows:]
-        future = lookback[:, :1, :, :4] if self.horizon == 1 else covariates  # not read at horizon 1
+        future = end[:, :0, :, :4] if covariates is None else covariates
         used = [p for p in range(len(self.terms)) if (self.raw[p, i] != 0).any()]
         pairs = np.array([(*self.terms[p], -1)[:2] for p in used], dtype=np.int64).reshape(-1, 2)
         pred, clipped = _rollout(

@@ -1,0 +1,26 @@
+dataset:
+  name: buildings
+  pair_id: [1, 2]
+model:
+  name: SINDYc
+  n_trials: 100  # random search; a grid_search entry would multiply this number
+  seed: 0
+  tuning_subset: true
+  validation_stride: 25
+  predict_windows: 512
+  predict_buildings: 36
+hyperparameters:
+  degree:
+    type: choice
+    choices: [1, 2]
+  threshold:
+    type: loguniform
+    lower_bound: 0.00001
+    upper_bound: 0.1
+  n_changes:
+    type: choice
+    choices: [1, 2, 4, 8, 16, 32]
+  ridge:
+    type: loguniform
+    lower_bound: 0.0000001
+    upper_bound: 0.1

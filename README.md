@@ -70,8 +70,10 @@ pip install pysindy
 
 ## Buildings dataset (SINDYc)
 
-For `buildings`, `run.py` and `run_opt.py` use the `SINDYc` class in `sindyc.py` instead of `SINDy`: one sparse
-model per target building, fitted to the building's own October-December data. It does not need `pysindy`.
+For `buildings`, `run.py` and `run_opt.py` use the `SINDYc` class in `sindyc.py`. Each task has a separate fit.
+Zero-shot learns one sparse equation from up to 24,000 deterministically sampled derivative rows across intact
+source series. Few-shot learns an equation for each target from its October–December data. The Buildings environment
+needs NumPy and Numba.
 
 - **Library:** all monomials up to `degree` (1 or 2) of the indoor temperature, solar radiation, outdoor
   temperature, `u`, and the last change (one step) of each. `n_changes` (default 1) adds older changes, as linear
@@ -82,8 +84,8 @@ model per target building, fitted to the building's own October-December data. I
   term), so it means the same for every building. The constant term is never removed.
 - **Ridge:** `ridge` (default 0.01) is added to the diagonal of the correlation matrix. Under PI control `u`
   follows the indoor temperature, and without a ridge some buildings get an unstable model.
-- **Divergence:** the state is clipped at every step to the building's training range widened by 20 K, so rollouts
-  are always finite. `n_clipped` counts clipped steps.
+- **Divergence:** the state is clipped at every step to its fit's training temperature range widened by 20 K.
+  `n_clipped` counts clipped steps.
 - **Inputs:** the rate over `[t, t+1]` uses the inputs at `t`, at both horizons.
 - **Tuning:** random search with at most 100 trials and 4 h: `degree` 1 or 2, `threshold` log-uniform from 1e-5 to
   1e-1, `n_changes` from {1, 2, 4, 8, 16, 32}, `ridge` log-uniform from 1e-7 to 1e-1.
@@ -97,5 +99,5 @@ sbatch setup_env.sh                                # environment in ./.venv (req
 .venv/bin/python optimize_parameters.py --config-path tuning_config/config_buildings_fs_PI_h96.yaml
 ```
 
-Configs exist for the four few-shot fit groups: `fs_PI_h1`, `fs_RW_h1`, `fs_PI_h96` (exact and noisy
-weather) and `fs_RW_h96`. The options of `run.py` are described in `ctf4science/windowed_runner.py`.
+The six zero-shot and few-shot config bundles cover all 12 independently fitted tasks.
+The options of `run.py` are described in `ctf4science/windowed_runner.py`.
